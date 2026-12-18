@@ -263,7 +263,11 @@ class _FinanceHomeState extends State<FinanceHome> {
       _loadError = null;
     });
     try {
-      final data = await widget.store.load();
+      final loaded = await widget.store.load();
+      final (data, changed) = loaded.applyDailyFundInterest();
+      if (changed) {
+        await widget.store.save(data);
+      }
       if (mounted) setState(() => _data = data);
     } catch (error) {
       if (mounted) setState(() => _loadError = error);
@@ -717,6 +721,17 @@ class _FinanceHomeState extends State<FinanceHome> {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(color: _muted, fontSize: 12),
                     ),
+                    if (fund.annualInterestRate > 0) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Rendimiento: ${_formatRate(fund.annualInterestRate)}% anual',
+                        style: const TextStyle(
+                          color: _green,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -780,17 +795,32 @@ class _FinanceHomeState extends State<FinanceHome> {
   }
 
   Future<void> _showFundDetails(FinanceData data, FundAccount fund) async {
+    final currentData = _data ?? data;
+    final currentFund =
+        currentData.funds.where((item) => item.id == fund.id).firstOrNull ??
+        fund;
     final movements =
-        data.fundMovements
-            .where((movement) => movement.fundId == fund.id)
+        currentData.fundMovements
+            .where((movement) => movement.fundId == currentFund.id)
             .toList()
           ..sort((a, b) => b.date.compareTo(a.date));
+    final annualRate = currentFund.annualInterestRate / 100;
+    final estimatedDaily = (currentFund.balance * annualRate / 360).floor();
+    final gain6Months = currentFund.annualInterestRate > 0
+        ? (currentFund.balance * annualRate / 2).round()
+        : 0;
+    final gain1Year = currentFund.annualInterestRate > 0
+        ? (currentFund.balance * annualRate).round()
+        : 0;
+    final projected6Months = currentFund.balance + gain6Months;
+    final projected1Year = currentFund.balance + gain1Year;
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
         child: SizedBox(
-          height: MediaQuery.sizeOf(sheetContext).height * .82,
+          height: MediaQuery.sizeOf(sheetContext).height * .86,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -803,7 +833,7 @@ class _FinanceHomeState extends State<FinanceHome> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            fund.name,
+                            currentFund.name,
                             style: const TextStyle(
                               color: _ink,
                               fontSize: 21,
@@ -812,7 +842,7 @@ class _FinanceHomeState extends State<FinanceHome> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Saldo actual · ${formatMoney(fund.balance)}',
+                            'Saldo actual · ${formatMoney(currentFund.balance)}',
                             style: const TextStyle(color: _muted),
                           ),
                         ],
@@ -822,7 +852,7 @@ class _FinanceHomeState extends State<FinanceHome> {
                       tooltip: 'Agregar dinero',
                       onPressed: () {
                         Navigator.pop(sheetContext);
-                        _addFundMovement(_data ?? data);
+                        _addFundMovement(_data ?? currentData);
                       },
                       icon: const Icon(Icons.add_circle_outline, color: _green),
                     ),
@@ -830,8 +860,8 @@ class _FinanceHomeState extends State<FinanceHome> {
                       tooltip: 'Eliminar apartado',
                       onPressed: () async {
                         final deleted = await _confirmAndDeleteFund(
-                          _data ?? data,
-                          fund,
+                          _data ?? currentData,
+                          currentFund,
                         );
                         if (deleted && sheetContext.mounted) {
                           Navigator.pop(sheetContext);
@@ -850,43 +880,216 @@ class _FinanceHomeState extends State<FinanceHome> {
                   ],
                 ),
               ),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 6),
-                child: Text(
-                  'Detalle de movimientos',
-                  style: TextStyle(
-                    color: _ink,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
               Expanded(
-                child: movements.isEmpty
-                    ? const Center(
-                        child: Text(
-                          'Todavía no hay movimientos en esta cuenta.',
-                          style: TextStyle(color: _muted),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                  children: [
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(15),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Rendimiento anual',
+                                  style: TextStyle(
+                                    color: _ink,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                OutlinedButton.icon(
+                                  onPressed: () async {
+                                    Navigator.pop(sheetContext);
+                                    await _editFundInterestRate(
+                                      _data ?? currentData,
+                                      currentFund,
+                                    );
+                                  },
+                                  icon: const Icon(
+                                    Icons.percent_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    currentFund.annualInterestRate > 0
+                                        ? 'Modificar tasa'
+                                        : 'Configurar tasa',
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            if (currentFund.annualInterestRate <= 0)
+                              const Text(
+                                'Sin tasa configurada. Agrega un porcentaje anual para sumar rendimiento diario.',
+                                style: TextStyle(color: _muted, fontSize: 12),
+                              )
+                            else ...[
+                              _loanInfoRow(
+                                'Tasa anual vigente',
+                                '${_formatRate(currentFund.annualInterestRate)}% anual',
+                                valueColor: _green,
+                              ),
+                              _loanInfoRow(
+                                'Interés diario estimado',
+                                '+${formatMoney(estimatedDaily)}',
+                                valueColor: _green,
+                              ),
+                              const Divider(height: 16),
+                              _loanInfoRow(
+                                'Proyección a 6 meses',
+                                '${formatMoney(projected6Months)} (+${formatMoney(projected6Months - currentFund.balance)})',
+                                bold: true,
+                              ),
+                              _loanInfoRow(
+                                'Proyección a 1 año',
+                                '${formatMoney(projected1Year)} (+${formatMoney(projected1Year - currentFund.balance)})',
+                                bold: true,
+                                valueColor: _green,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 6,
+                      ),
+                      child: Text(
+                        'Detalle de movimientos',
+                        style: TextStyle(
+                          color: _ink,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    if (movements.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 20),
+                        child: Center(
+                          child: Text(
+                            'Todavía no hay movimientos en esta cuenta.',
+                            style: TextStyle(color: _muted),
+                          ),
                         ),
                       )
-                    : ListView(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-                        children: [
-                          ...movements.map(
-                            (movement) => _detailMovement(
-                              title: movement.concept,
-                              subtitle: formatDateTime(movement.date),
-                              amount: movement.amount,
-                            ),
-                          ),
-                        ],
+                    else
+                      ...movements.map(
+                        (movement) => _detailMovement(
+                          title: movement.concept,
+                          subtitle: formatDateTime(movement.date),
+                          amount: movement.amount,
+                        ),
                       ),
+                  ],
+                ),
               ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  Future<void> _editFundInterestRate(
+    FinanceData data,
+    FundAccount fund,
+  ) async {
+    final rateController = TextEditingController(
+      text: fund.annualInterestRate > 0
+          ? _formatRate(fund.annualInterestRate)
+          : '',
+    );
+    String? validationMessage;
+
+    final newRate = await showDialog<double>(
+      context: context,
+      builder: (dialogContext) => _ControllerLifetime(
+        controllers: [rateController],
+        child: StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: Text('Interés anual · ${fund.name}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: rateController,
+                  autofocus: true,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Tasa de interés anual (%)',
+                    hintText: 'Ej. 13',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'El porcentaje se dividirá por día y aplicará a partir de hoy para los días posteriores.',
+                  style: TextStyle(color: _muted, fontSize: 12),
+                ),
+                if (validationMessage != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    validationMessage!,
+                    style: const TextStyle(
+                      color: Color(0xFFC36A50),
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final raw = rateController.text.trim().replaceAll(',', '.');
+                  final parsed = raw.isEmpty ? 0.0 : double.tryParse(raw);
+                  if (parsed == null || parsed < 0) {
+                    setDialogState(
+                      () => validationMessage = 'Ingresa un porcentaje válido.',
+                    );
+                    return;
+                  }
+                  Navigator.pop(dialogContext, parsed);
+                },
+                child: const Text('Guardar'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (newRate == null) return;
+
+    final (settledData, _) = data.applyDailyFundInterest();
+    final today = _dateOnly(DateTime.now());
+    final updatedFunds = settledData.funds
+        .map(
+          (item) => item.id == fund.id
+              ? item.copyWith(
+                  annualInterestRate: newRate,
+                  lastInterestDate: today,
+                )
+              : item,
+        )
+        .toList();
+    final saved = await _save(settledData.copyWith(funds: updatedFunds));
+    if (saved && mounted) {
+      final updatedFund = updatedFunds.firstWhere((item) => item.id == fund.id);
+      await _showFundDetails(_data ?? settledData, updatedFund);
+    }
   }
 
   Future<void> _showDebtDetails(FinanceData data, DebtAccount debt) async {

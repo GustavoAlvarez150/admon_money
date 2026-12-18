@@ -69,21 +69,44 @@ class FundAccount {
     required this.id,
     required this.name,
     required this.balance,
+    this.annualInterestRate = 0,
+    this.lastInterestDate,
   });
 
   final String id;
   final String name;
   final int balance;
+  final double annualInterestRate;
+  final DateTime? lastInterestDate;
 
-  FundAccount copyWith({int? balance}) =>
-      FundAccount(id: id, name: name, balance: balance ?? this.balance);
+  FundAccount copyWith({
+    int? balance,
+    double? annualInterestRate,
+    DateTime? lastInterestDate,
+  }) => FundAccount(
+    id: id,
+    name: name,
+    balance: balance ?? this.balance,
+    annualInterestRate: annualInterestRate ?? this.annualInterestRate,
+    lastInterestDate: lastInterestDate ?? this.lastInterestDate,
+  );
 
-  Map<String, Object> toJson() => {'id': id, 'name': name, 'balance': balance};
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    'balance': balance,
+    'annualInterestRate': annualInterestRate,
+    'lastInterestDate': lastInterestDate?.toIso8601String(),
+  };
 
   factory FundAccount.fromJson(Map<String, dynamic> json) => FundAccount(
     id: json['id'] as String,
     name: json['name'] as String,
     balance: json['balance'] as int,
+    annualInterestRate: (json['annualInterestRate'] as num?)?.toDouble() ?? 0,
+    lastInterestDate: json['lastInterestDate'] != null
+        ? DateTime.parse(json['lastInterestDate'] as String)
+        : null,
   );
 }
 
@@ -439,6 +462,77 @@ class FinanceData {
       investments: investments,
       loans: loans,
       loanPayments: loanPayments,
+    );
+  }
+
+  (FinanceData data, bool changed) applyDailyFundInterest({DateTime? now}) {
+    final reference = now ?? DateTime.now();
+    final today = DateTime(reference.year, reference.month, reference.day);
+    var changed = false;
+    final updatedFunds = <FundAccount>[];
+    final generatedMovements = <FundMovement>[];
+
+    for (final fund in funds) {
+      if (fund.annualInterestRate <= 0) {
+        updatedFunds.add(fund);
+        continue;
+      }
+      final lastDate = fund.lastInterestDate == null
+          ? null
+          : DateTime(
+              fund.lastInterestDate!.year,
+              fund.lastInterestDate!.month,
+              fund.lastInterestDate!.day,
+            );
+      if (lastDate == null) {
+        changed = true;
+        updatedFunds.add(fund.copyWith(lastInterestDate: today));
+        continue;
+      }
+      if (!today.isAfter(lastDate)) {
+        updatedFunds.add(fund);
+        continue;
+      }
+
+      final days = today.difference(lastDate).inDays;
+      var runningBalance = fund.balance;
+      final rateLabel =
+          fund.annualInterestRate == fund.annualInterestRate.roundToDouble()
+          ? fund.annualInterestRate.toStringAsFixed(0)
+          : fund.annualInterestRate
+                .toStringAsFixed(2)
+                .replaceFirst(RegExp(r'\.?0+$'), '');
+
+      for (var day = 1; day <= days; day++) {
+        if (runningBalance <= 0) break;
+        final dailyInterest =
+            (runningBalance * (fund.annualInterestRate / 100) / 360).floor();
+        if (dailyInterest > 0) {
+          runningBalance += dailyInterest;
+          generatedMovements.add(
+            FundMovement(
+              id: newId(),
+              fundId: fund.id,
+              amount: dailyInterest,
+              concept: 'Rendimiento diario ($rateLabel% anual)',
+              date: lastDate.add(Duration(days: day)),
+            ),
+          );
+        }
+      }
+      changed = true;
+      updatedFunds.add(
+        fund.copyWith(balance: runningBalance, lastInterestDate: today),
+      );
+    }
+
+    if (!changed) return (this, false);
+    return (
+      copyWith(
+        funds: updatedFunds,
+        fundMovements: [...fundMovements, ...generatedMovements],
+      ),
+      true,
     );
   }
 

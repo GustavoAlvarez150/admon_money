@@ -1,3 +1,4 @@
+import 'package:admon_money_app/finance_data.dart';
 import 'package:admon_money_app/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -261,5 +262,98 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Total: \$1,150.00 · Resta: \$600.00'), findsOneWidget);
+  });
+
+  test('applies daily compound fund interest and respects rate updates', () {
+    final start = DateTime(2026, 12, 1);
+    final initial = FinanceData(
+      funds: [
+        FundAccount(
+          id: 'f1',
+          name: 'Nu',
+          balance: 1000000, // $10,000.00
+          annualInterestRate: 13,
+          lastInterestDate: start,
+        ),
+      ],
+    );
+
+    final (afterTwoDays, changed) = initial.applyDailyFundInterest(
+      now: DateTime(2026, 12, 3),
+    );
+    expect(changed, isTrue);
+    expect(afterTwoDays.fundMovements.length, 2);
+    expect(
+      afterTwoDays.fundMovements.every(
+        (m) => m.concept == 'Rendimiento diario (13% anual)',
+      ),
+      isTrue,
+    );
+    // 1000000 * 0.13 / 360 = 361.11 -> 361 centavos diarios
+    expect(afterTwoDays.funds.single.balance, 1000722);
+
+    // Al modificar la tasa a 15% el 2026-12-03, no recalcula días anteriores
+    final updatedRate = afterTwoDays.copyWith(
+      funds: [
+        afterTwoDays.funds.single.copyWith(
+          annualInterestRate: 15,
+          lastInterestDate: DateTime(2026, 12, 3),
+        ),
+      ],
+    );
+    final (sameDay, sameDayChanged) = updatedRate.applyDailyFundInterest(
+      now: DateTime(2026, 12, 3),
+    );
+    expect(sameDayChanged, isFalse);
+
+    final (nextDay, nextDayChanged) = sameDay.applyDailyFundInterest(
+      now: DateTime(2026, 12, 4),
+    );
+    expect(nextDayChanged, isTrue);
+    expect(nextDay.fundMovements.length, 3);
+    expect(nextDay.fundMovements.last.concept, 'Rendimiento diario (15% anual)');
+    // 1000722 * 0.15 / 360 = 416.96 -> 416 centavos (truncado)
+    expect(nextDay.funds.single.balance, 1001138);
+  });
+
+  testWidgets('configures and modifies fund interest rate with projections', (
+    tester,
+  ) async {
+    await tester.pumpWidget(MoneyApp(authenticate: () async => true));
+    await tester.tap(find.text('Desbloquear'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Apartados'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Agregar dinero'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(0), 'Nu');
+    await tester.enterText(find.byType(TextField).at(1), '10133');
+    await tester.enterText(find.byType(TextField).at(2), 'Fondo');
+    await tester.tap(find.text('Guardar'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Nu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Configurar tasa'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '12');
+    await tester.tap(find.text('Guardar'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('12% anual'), findsOneWidget);
+    expect(find.text('+\$3.37'), findsOneWidget);
+    expect(find.text('Proyección a 6 meses'), findsOneWidget);
+    expect(find.text('\$10,740.98 (+\$607.98)'), findsOneWidget);
+    expect(find.text('Proyección a 1 año'), findsOneWidget);
+    expect(find.text('\$11,348.96 (+\$1,215.96)'), findsOneWidget);
+
+    await tester.tap(find.text('Modificar tasa'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '15');
+    await tester.tap(find.text('Guardar'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('15% anual'), findsOneWidget);
   });
 }
